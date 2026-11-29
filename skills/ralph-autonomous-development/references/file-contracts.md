@@ -49,11 +49,11 @@ Rules:
 
 - `prompts/{coder,reviewer,fixer}.md`: shared role prompts with `{{VAR}}` placeholders, used by both execution modes.
 - `AGENTS.md`: repository worker contract, mandatory checks, and safety rules.
-- `llm.sh <role> <prompt-file>`: user-configured single-turn LLM adapter. Runs in `RALPH_WORKDIR`, streams final reply to stdout, exits nonzero on CLI/auth/quota failure. Receives `RALPH_ROLE`, `RALPH_STORY_ID`, `RALPH_ROUND`, `RALPH_WORKDIR`, `RALPH_BASE_SHA`, `RALPH_REPO_ROOT`. Use `RALPH_ROLE=reviewer` to select a read-only/review backend where supported; `orchestrate.py` also snapshots the tree before review and mechanically restores it if the reviewer mutates files.
-- `validate.sh <STORY_ID>`: fast per-story deterministic gate (typecheck/lint + focused tests). Required for dual-role mode unless **every** story defines `validationCommands`. Bounded by `--validation-timeout` (default 600s), as is `final-validation.sh`.
-- `orchestrate.py`: stateless dual-role state machine (Python 3.8+ stdlib). Holds `.runner.lock` (PID-checked) so two runs cannot mutate the same checkout simultaneously; writes excludes to `git rev-parse --git-common-dir`/info/exclude (works in linked worktrees), records `.last-branch` to warn on unarchived branch switches, and falls back to `ralph <ralph@localhost>` when git identity is unset (e.g. CI containers).
+- `llm.sh <role> <prompt-file>`: user-configured single-turn LLM adapter (`role` = `coder | reviewer | fixer`). Runs in `RALPH_WORKDIR`, streams the final reply to stdout, exits nonzero on CLI/auth/quota failure. Receives `RALPH_ROLE`, `RALPH_STORY_ID`, `RALPH_ROUND`, `RALPH_WORKDIR`, `RALPH_BASE_SHA`, `RALPH_REPO_ROOT`.
+- `validate.sh <STORY_ID>`: fast per-story deterministic gate (typecheck/lint + focused tests). Required for dual-role mode unless **every** story defines `validationCommands`.
+- `orchestrate.py`: stateless dual-role state machine (Python 3.8+ stdlib; CLI flags in `--help`). Local runtime artifacts `.runner.lock`, `.last-*-prompt.md`, and `.last-branch` live under `scripts/ralph/` and are git-ignored via the common git dir's `info/exclude`.
 - `final-validation.sh`: aggregate completion gate run after every story passes.
-- **Quarantine branches:** when a story exhausts its fix rounds (default 3), `orchestrate.py` saves the unapproved WIP on `ralph-wip/<story-id>-<HHMMSS>-<hex>`, resets the integration branch to `BASE_SHA`, leaves `passes: false`, logs the blocker in `progress.txt`, and moves on without retrying that story in the same run (stopping after 2 consecutive blocks). Starting a new run retries remaining `passes: false` stories. Nothing is lost and the integration branch never carries red code.
+- **Quarantine branches:** blocked story WIP is preserved on `ralph-wip/<slug>-<HHMMSS>-<hex>` (see `SKILL.md` Phase 5A for the land/quarantine flow).
 
 ## Commit Contract
 
@@ -114,8 +114,8 @@ Purpose: executable aggregate validation for the completed story checklist.
 
 Copy `references/final-validation-template.sh`, then replace its placeholder failure with the exact final commands from the PRD's `Validation` section. The script runs from the repository root and must exit 0 only when the integrated product passes those checks.
 
-- **Native Subagent Mode:** when every story has `passes: true`, the Orchestrator runs this script directly. If it fails, the Orchestrator appends the exit code and recent output to `progress.txt` and spawns a fresh subagent to repair it.
-- **Headless Mode:** when every story passes and the worker emits `<promise>COMPLETE</promise>`, the runner executes this script before reporting success. A failure is appended to `progress.txt` and triggers a repair iteration.
+- **Native Subagent & Stateless Dual-Role Modes:** when every story has `passes: true`, the Orchestrator runs this script directly, logging failures to `progress.txt` and spawning bounded fixer repairs.
+- **Legacy `--agent-command` Mode:** the worker emits `<promise>COMPLETE</promise>` on its own line to request this script; the runner executes it before reporting success.
 
 Do not leave the placeholder failure in place, and do not replace real validation with a no-op such as `exit 0` or `true`.
 
