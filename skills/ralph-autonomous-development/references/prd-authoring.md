@@ -30,6 +30,7 @@ Before writing, run `grill-me` or `grill-with-docs` to harden the plan. Copy the
 
 ### US-001: [Small task]
 **Description:** As a [role], I want [capability] so that [benefit].
+**Owned Paths:** `path/to/module/**`
 
 **Acceptance Criteria:**
 - [ ] [Verifiable result]
@@ -88,6 +89,8 @@ Split by dependency order:
 4. CLI/product output
 5. tests and validation
 6. cleanup guards
+
+High-throughput autonomous loops work best with dozens of small, numbered, self-contained stories (each with its own focused test) rather than a handful of multi-day epics. Declare `Owned Paths` and explicit `dependsOn` (`[]` for independent root stories) for each story: stories with disjoint paths and satisfied dependencies can run in parallel worktrees and keep going even if an unrelated story is quarantined, while stories without `dependsOn` default to strict sequential priority order (one blocked story halts the rest).
 
 ## Acceptance Criteria
 

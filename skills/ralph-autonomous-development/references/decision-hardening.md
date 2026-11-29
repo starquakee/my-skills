@@ -10,7 +10,7 @@ Use `grill-me` when:
 - the user is still shaping the plan
 - the main risk is unclear scope or hidden assumptions
 
-Use `grill-with-docs` when:
+Use `grill-with-docs` *(if installed in the current environment; otherwise use `grill-me` and paste/point to the architecture docs)* when:
 
 - the repo has `CONTEXT.md`, ADRs, architecture docs, or strong domain vocabulary
 - the feature must align with existing module ownership
@@ -66,6 +66,8 @@ Execution questions:
 - How small should each story be?
 - Which stories must come before others?
 - What focused test command should each story run?
+- Which paths/modules does each story own, and which stories can run in parallel worktrees without conflicts?
+- What commit message format and language should squashed story commits use?
 - What final aggregate validation should close the run?
 - What residue guard can prevent forbidden behavior from returning?
 
