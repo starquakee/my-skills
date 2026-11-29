@@ -1,6 +1,6 @@
 ---
 name: ralph-autonomous-development
-description: "Run a complete Ralph-style autonomous coding workflow in any git repository: stress-test a plan, create a PRD and prd.json, prepare repository-local handoff files, orchestrate one-story-per-subagent loops with native subagents (harness-agnostic across Kimi Code, Claude Code, Codex, etc.) or a generic headless adapter, run bounded coder-reviewer rounds, validate, commit, and finish safely. Use when the user asks to set up, learn, create, run, or repair automated Ralph development."
+description: "Run a complete Ralph-style autonomous coding workflow in any git repository: stress-test a plan, create a PRD and prd.json, prepare repository-local handoff files, orchestrate one-story-per-subagent loops with native subagents (harness-agnostic across Kimi Code, Claude Code, Codex, etc.) or a stateless dual-role runner via a single llm.sh adapter, run bounded coder-reviewer rounds, validate, commit, and finish safely. Use when the user asks to set up, learn, create, run, or repair automated Ralph development."
 ---
 
 # Ralph Autonomous Development
@@ -32,21 +32,14 @@ Choose the mode by **run length**, not by vendor:
 
 Identify the user's intent:
 
-- **Learn/explain:** explain the workflow and point to the file contracts.
-- **Set up in a repo:** create the Ralph files and templates.
-- **Harden a plan:** use `grill-me` (or `grill-with-docs` if installed) before writing the PRD.
-- **Convert an existing PRD:** use the `ralph` skill to produce `prd.json`.
-- **Start from a rough idea:** use the `prd` skill first, then `ralph`.
-- **Run the loop:** verify files, run the preflight check, then orchestrate fresh subagents in batches (or launch the headless runner if outside a session).
-- **Repair a run:** inspect `prd.json`, `progress.txt`, recent commits, and failed validation.
+- **Learn/explain:** explain the workflow and point to `references/file-contracts.md`.
+- **Start from a rough idea:** harden with `grill-me` (Phase 0), write the PRD with `prd` (Phase 1), convert with `ralph` (Phase 2).
+- **Harden or convert an existing plan/PRD:** use `grill-me` (`grill-with-docs` if installed, for doc-heavy repos) and/or `ralph`.
+- **Set up in a repo:** create the Ralph files and templates (Phase 3).
+- **Run the loop:** run `--dry-run` (Phase 4), then launch headless (Phase 5A) or in-session subagents (Phase 5B).
+- **Repair a run:** inspect `prd.json`, `progress.txt`, recent commits, and failed validation (Phase 6).
 
-Use this skill together with (core: `grill-me`, `prd`, `ralph`; others only if installed in the current environment):
-
-- `grill-me` when the plan, scope, risk, or implementation boundaries are still fuzzy.
-- `grill-with-docs` *(optional)* when installed and the repository has architecture docs, ADRs, or domain docs; otherwise run `grill-me` with those docs as context.
-- `prd` when the source PRD markdown does not exist yet.
-- `ralph` when converting a PRD markdown into `prd.json`.
-- `write-a-skill` or `skill-creator` *(optional)* when improving this skill itself; if unavailable, edit the skill files directly and validate them.
+When improving this skill itself, use `write-a-skill` or `skill-creator` if installed; otherwise edit the files directly and validate them.
 
 ## Repository Preflight
 
@@ -69,22 +62,10 @@ If the worktree is dirty, do not overwrite unrelated user changes. If an existin
 
 ## Phase 0: Harden Decisions
 
-Before writing the PRD, run a short but serious design interrogation.
+Before writing the PRD, run a short but serious design interrogation (checklist and prompts in `references/decision-hardening.md`):
 
-Use `grill-me` when the project has mostly conversational context:
-
-```text
-Use grill-me to stress-test this plan before we write the Ralph PRD.
-Ask one question at a time. Recommend an answer for each question.
-Focus on scope, non-goals, validation, rollback, and hidden dependencies.
-```
-
-Use `grill-with-docs` *(if installed; otherwise feed the docs into `grill-me`)* when the repository has existing domain or architecture docs:
-
-```text
-Use grill-with-docs to challenge this plan against the repo's existing domain language, ADRs, and architecture docs.
-Update decision docs only when the user approves durable conclusions.
-```
+- **Mostly conversational context:** use `grill-me` (one question at a time, with a recommended answer; cover scope, non-goals, validation, rollback, hidden dependencies).
+- **Existing architecture docs / ADRs:** use `grill-with-docs` if installed; otherwise feed those docs into `grill-me`. Update decision docs only when the user approves durable conclusions.
 
 The output of Phase 0 should be a compact decision set:
 
@@ -98,8 +79,6 @@ The output of Phase 0 should be a compact decision set:
 - commit style (for example `type(scope): summary (US-001)` in the repo's preferred language, without AI co-author trailers)
 
 Do not start Ralph execution until the user has accepted these decisions or the remaining open questions are explicitly recorded in the PRD.
-
-For a reusable grilling checklist, read `references/decision-hardening.md`.
 
 ## Phase 1: Write The PRD
 
@@ -199,15 +178,7 @@ test -f progress.txt || {
 } > progress.txt
 ```
 
-Make `scripts/ralph/AGENTS.md` specific to the current repo. It must tell the fresh worker:
-
-- what source PRD and architecture docs to read
-- how the orchestrator assigns a single story (or how to pick the next story in headless mode)
-- to implement exactly one story
-- which validation commands are mandatory
-- the exact commit format and ban on AI co-author trailers
-- how to report validation evidence and durable learnings
-- when to emit `<promise>COMPLETE</promise>` (headless mode only)
+Customize `scripts/ralph/AGENTS.md` for the current repo: fill in the source PRD path, architecture docs, repo-specific validation commands, safety boundaries, and commit convention. (Role rules and the worker handoff block live in `scripts/ralph/prompts/*.md`.)
 
 ## Phase 4: Preflight Check
 
@@ -217,19 +188,12 @@ Run:
 scripts/ralph/ralph.sh --dry-run
 ```
 
-Dry-run verifies the repository-local contract without requiring any specific CLI agent:
+Dry-run validates the repository-local contract:
 
-- root `prd.json` is valid JSON with a non-empty `branchName` and a non-empty `userStories` array (unique `id`, numeric `priority`, boolean `passes` on each story)
-- root `progress.txt` exists
-- `archive/` exists
-- `scripts/ralph/AGENTS.md` exists
-- `scripts/ralph/final-validation.sh` exists, is executable, and does **not** still contain the unconfigured template placeholder
-- at least one JSON reader is available: `jq`, `node`, or `python3`
-- `scripts/ralph/prompts/{coder,reviewer,fixer}.md` exist
-- when `scripts/ralph/llm.sh` is configured (or `--llm-command` is passed): `python3` and `orchestrate.py` exist, `llm.sh` and `validate.sh` are executable and configured (no placeholder); if `validate.sh` is omitted, **every** story must define `validationCommands`
-- an unconfigured default `scripts/ralph/llm.sh` does **not** block `--dry-run` for Native Subagent Mode (it is only required when launching headless runs)
+- **Common:** valid `prd.json` (non-empty `branchName` and `userStories`, unique IDs, numeric `priority`, boolean `passes`), `progress.txt`, `archive/`, `AGENTS.md`, `prompts/{coder,reviewer,fixer}.md`, a JSON reader (`jq`/`node`/`python3`), and an executable, configured `final-validation.sh` (no placeholder).
+- **When `llm.sh` is configured (or `--llm-command` is passed):** additionally checks `python3`, `orchestrate.py`, and `validate.sh` (or `validationCommands` on **every** story if `validate.sh` is omitted). An unconfigured default `llm.sh` does not block dry-run for Native Subagent Mode, but is required to launch headless runs.
 
-In Native Subagent Mode, additionally confirm that the current harness has subagent/task capability available. Fix preflight failures before launching.
+In Native Subagent Mode, also confirm the current harness has subagent/task capability. Fix preflight failures before launching.
 
 ## Phase 5A: Long Unattended Runs (Stateless Dual-Role Headless Mode)
 
@@ -269,8 +233,8 @@ Run in small supervised batches (for example 3 stories, then 10). For each story
 Only when the user asks for parallel execution (and the harness's parallel-agent mode is enabled):
 
 - Group ready stories whose dependencies pass and whose `ownedPaths` are disjoint (excluding shared files like lockfiles, `prd.json`, `progress.txt`).
-- Add `.ralph-worktrees/` to `.git/info/exclude`, then create one `git worktree` per worker on branch `ralph/<story-id>-<short-slug>`. Instruct workers to run all commands inside that worktree and never `git checkout`/`git switch`.
-- Run coder + reviewer subagents inside each worktree. Workers **must not** edit `prd.json` or `progress.txt`.
+- Add `.ralph-worktrees/` to `"$(git rev-parse --git-common-dir)/info/exclude"`, then create one `git worktree` per worker on branch `ralph/<story-id>-<short-slug>` (full commands in `references/subagent-prompts.md`). Workers run all commands inside that worktree, never `git checkout`/`git switch`, and never edit `prd.json` or `progress.txt`.
+- Run coder + reviewer subagents inside each worktree.
 - The Orchestrator integrates branches **serially** (`git merge --squash`): run validation on the integrated tree, commit once, flip `passes: true`, append `progress.txt`, then remove the worktree and delete the merged branch with `git branch -D` (squash merges do not satisfy `git branch -d`).
 
 ### Legacy Fallback: Single-Turn Headless Mode
@@ -317,7 +281,7 @@ scripts/ralph/final-validation.sh
 
 The run is complete only when every story passes **and** `scripts/ralph/final-validation.sh` exits 0 on the integrated branch. Always run it manually before merging, opening an MR/PR, tagging a release, or archiving the run.
 
-In headless mode, `<promise>COMPLETE</promise>` on its own line merely requests the runner to execute `final-validation.sh`; the token alone never proves completion.
+In legacy `--agent-command` mode, `<promise>COMPLETE</promise>` on its own line merely requests `final-validation.sh`; in dual-role mode `orchestrate.py` runs the gate directly. Neither accepts completion without the script exiting 0.
 
 ## Safety Rules
 

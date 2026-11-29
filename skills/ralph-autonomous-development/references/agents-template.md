@@ -51,21 +51,7 @@ Use focused tests for touched code. Use real integration validation where the PR
 
 ## Worker Handoff Format (Orchestrated Mode)
 
-End your reply with:
-
-```text
-Status: DONE | BLOCKED
-Story: [Story ID]
-Commit: [SHA or UNCOMMITTED]
-Files changed:
-- path/to/file
-Validation:
-- `command` -> PASS | FAIL | NOT RUN (reason)
-Reviewer notes:
-- Edge cases or design choices the reviewer should verify
-Learnings for future iterations:
-- Durable gotchas or reusable patterns
-```
+End your reply with the exact handoff block defined in `scripts/ralph/prompts/coder.md` (`Status`, `Story`, `Commit`, `Files changed`, `Validation`, `Reviewer notes`, `Learnings for future iterations`).
 
 ## Progress Report Format (Headless Mode)
 
