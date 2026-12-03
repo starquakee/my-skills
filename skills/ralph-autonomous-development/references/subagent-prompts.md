@@ -60,11 +60,11 @@ git add -A -- <story files>   # stage the reviewed story diff (never silently dr
 ```
 
 - Inspect `git diff --cached --name-only`: if out-of-scope files remain, send them back for cleanup before committing rather than silently dropping part of an interdependent change.
-- Set `<STORY_ID>.passes = true` in `prd.json`, append `progress.txt` (summary, review round, validation commands, learnings), stage tracked state files, and commit:
+- Set `<STORY_ID>.passes = true` in `prd.json`, append `progress.txt` (summary, review round, validation commands, learnings), stage tracked state files, commit, and push:
   ```text
-  feat(scope): concise summary (<STORY_ID>)
+  feat(scope): concise summary
   ```
-  Use the repo's primary language and omit AI co-author trailers. Push only after this squashed commit, if auto-push is enabled.
+  Use the repo's primary language. Do NOT include story IDs like `(US-001)` or AI co-author trailers. Immediately run `git push` (or `git push -u origin <branch>` if no upstream is set yet) after every commit.
 
 ## 4. Optional Parallel Worktree Mode
 
@@ -83,7 +83,7 @@ Use only when the user opts into parallelism and the harness allows concurrent s
    git merge --squash "ralph/<story-id>-<slug>"
    ```
    - **On conflict:** `git reset --hard HEAD` safely aborts a failed squash merge (only because the integration tree was clean beforehand). Rebase the worktree branch onto latest integration HEAD, resolve conflicts, re-validate, and retry.
-   - **On clean merge:** run validation on the integrated tree, commit once, flip `passes: true`, and append `progress.txt`.
+   - **On clean merge:** run validation on the integrated tree, flip `passes: true`, append `progress.txt`, commit once (without story IDs), and push to remote immediately.
 5. **Clean up after landing:** squash merges do not record a merge parent, so use `-D` only after the squash commit landed and passed validation:
    ```bash
    git worktree remove ".ralph-worktrees/<story-id>"
