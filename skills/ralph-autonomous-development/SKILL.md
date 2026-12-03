@@ -14,7 +14,7 @@ feature intent
   -> prd.json story checklist
   -> scripts/ralph/AGENTS.md worker contract
   -> orchestrator spawns fresh coder subagent -> reviewer subagent (R1..Rn)
-  -> orchestrator gates validation, flips prd.json, squashes one clean commit
+  -> orchestrator gates validation, flips prd.json, squashes one clean commit, and pushes
   -> progress.txt + git history as durable memory
   -> scripts/ralph/final-validation.sh aggregate completion gate
 ```
@@ -76,7 +76,7 @@ The output of Phase 0 should be a compact decision set:
 - risky dependencies
 - rollback or stop conditions
 - terms that must be used consistently
-- commit style (for example `type(scope): summary (US-001)` in the repo's preferred language, without AI co-author trailers)
+- commit style (for example `type(scope): summary` in the repo's preferred language, without story IDs like `(US-001)` or AI co-author trailers; push to remote after every commit)
 
 Do not start Ralph execution until the user has accepted these decisions or the remaining open questions are explicitly recorded in the PRD.
 
@@ -207,7 +207,7 @@ Once `llm.sh` and `validate.sh` are configured and dry-run passes, launch in `tm
 scripts/ralph/ralph.sh 20
 # Options: --max-review-rounds 3 --max-consecutive-blocks 2 \
 #          --turn-timeout 1800 --validation-timeout 600 --on-block quarantine|stop \
-#          --allow-partial
+#          --allow-partial --no-push
 ```
 
 For every story, `orchestrate.py` mechanically executes:
@@ -217,7 +217,7 @@ For every story, `orchestrate.py` mechanically executes:
 3. **Deterministic gate + Reviewer (fresh process):** Run `validate.sh` + any story `validationCommands` (bounded by `--validation-timeout`, default 600s), then snapshot the tree and call `llm.sh reviewer <file>`. If the reviewer mutates any file despite its read-only contract, the orchestrator restores the pre-review snapshot and treats the round as rejected. **Red validation blocks landing even if the reviewer says `APPROVED`.** Ambiguous or template-echoed verdicts (`APPROVED | CHANGES_REQUESTED`) fail closed.
 4. **Bounded R1..Rn fixes:** On validation failure or `CHANGES_REQUESTED`, call `llm.sh fixer <file>` and re-run gate + review (default cap: 3 fixer rounds). Fixer learnings are merged into `progress.txt`; `Status: BLOCKED` stops the story early.
 5. **Land or Quarantine:**
-   - **Approved + green:** `reset --soft BASE_SHA` → stage → flip `passes: true` → append `progress.txt` (including extracted learnings) → **one clean commit** with no AI trailers.
+   - **Approved + green:** `reset --soft BASE_SHA` → stage → flip `passes: true` → append `progress.txt` (including extracted learnings) → **one clean commit** (no story IDs like `(US-001)`, no AI trailers) → `git push` (setting upstream with `-u` if needed; pass `--no-push` only for local-only repos).
    - **Still blocked:** keep `passes: false`, preserve WIP on `ralph-wip/<slug>-<time>-<hex>` (no empty branch is created when there are zero changes), hard-reset the integration branch to `BASE_SHA`, and log the blocker in `progress.txt`. Each story is attempted at most once per run; a new run retries remaining stories.
    - **Dependency rule:** continuing to later stories after a quarantine requires those stories to declare explicit `dependsOn` (e.g. `[]` for independent root stories). Without `dependsOn`, the default priority rule treats all later stories as dependent and stops the run. Stops after `--max-consecutive-blocks` (default 2) consecutive quarantines, or immediately on CLI/auth errors.
    - **Exit status:** exits `0` only when every story passes and `final-validation.sh` exits `0`. If stories remain unfinished, exits `1` unless `--allow-partial` is passed and at least one story landed.
@@ -228,9 +228,9 @@ For every story, `orchestrate.py` mechanically executes:
 Run in small supervised batches (for example 3 stories, then 10). For each story, the **Orchestrator** (the current agent) executes the same loop using `scripts/ralph/prompts/{coder,reviewer,fixer}.md` and the host's native subagent tool:
 
 1. **Select & baseline:** Pick the next ready story, verify a clean tree, and record `BASE_SHA="$(git rev-parse HEAD)"`.
-2. **Code:** Spawn a fresh coder subagent with the rendered `coder.md` prompt, exact `story.id`, `BASE_SHA`, and working directory. The worker implements only that story and runs focused checks without pushing.
+2. **Code:** Spawn a fresh coder subagent with the rendered `coder.md` prompt, exact `story.id`, `BASE_SHA`, and working directory. The worker implements only that story and runs focused checks without pushing (the orchestrator commits and pushes after review and squash).
 3. **Review (bounded R1..Rn):** Restore `prd.json`, `progress.txt`, the PRD markdown, or any `scripts/ralph/` contract file from `BASE_SHA` if the worker touched them, then run the story's deterministic validation yourself and spawn a fresh read-only **reviewer subagent** with `reviewer.md`. On blocking findings (or an explicit `Status: BLOCKED` handoff), spawn a fixer subagent with `fixer.md` (default cap: 3 fixer rounds). If still blocked, keep `passes: false`, restore/quarantine the changes, record the blocker in `progress.txt`, and stop or continue per user preference.
-4. **Gate & Commit:** Only after validation passes and the reviewer approves: fold onto `BASE_SHA`, stage the approved story diff, flip `passes: true`, append `progress.txt`, and create **one clean commit**. Push only after squash, if auto-push is enabled.
+4. **Gate, Commit & Push:** Only after validation passes and the reviewer approves: fold onto `BASE_SHA`, stage the approved story diff, flip `passes: true`, append `progress.txt`, create **one clean commit** (without story IDs like `(US-001)`), and immediately run `git push` (using `git push -u origin <branch>` if no upstream is configured yet).
 
 **Orchestrator context hygiene:** Query only the next pending story with `jq`, read only `Codebase Patterns` + the tail of `progress.txt`, and inspect only tails of failing logs. Finish the current story cleanly before resuming in a fresh session when context grows.
 
@@ -241,7 +241,7 @@ Only when the user asks for parallel execution (and the harness's parallel-agent
 - Group ready stories whose dependencies pass and whose `ownedPaths` are disjoint (excluding shared files like lockfiles, `prd.json`, `progress.txt`).
 - Add `.ralph-worktrees/` to `"$(git rev-parse --git-common-dir)/info/exclude"`, then create one `git worktree` per worker on branch `ralph/<story-id>-<short-slug>` (full commands in `references/subagent-prompts.md`). Workers run all commands inside that worktree, never `git checkout`/`git switch`, and never edit `prd.json` or `progress.txt`.
 - Run coder + reviewer subagents inside each worktree.
-- The Orchestrator integrates branches **serially** (`git merge --squash`): run validation on the integrated tree, commit once, flip `passes: true`, append `progress.txt`, then remove the worktree and delete the merged branch with `git branch -D` (squash merges do not satisfy `git branch -d`).
+- The Orchestrator integrates branches **serially** (`git merge --squash`): run validation on the integrated tree, flip `passes: true`, append `progress.txt`, commit once (without story IDs), push to remote immediately, then remove the worktree and delete the merged branch with `git branch -D` (squash merges do not satisfy `git branch -d`).
 
 ### Legacy Fallback: Single-Turn Headless Mode
 

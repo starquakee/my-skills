@@ -67,7 +67,7 @@ Execution questions:
 - Which stories must come before others?
 - What focused test command should each story run?
 - Which paths/modules does each story own, and which stories can run in parallel worktrees without conflicts?
-- What commit message format and language should squashed story commits use?
+- What commit message format and language should squashed story commits use (without story IDs like `(US-001)`)?
 - What final aggregate validation should close the run?
 - What residue guard can prevent forbidden behavior from returning?
 
