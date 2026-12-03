@@ -39,6 +39,7 @@ Options:
   --validation-timeout SEC    Per-validation-command timeout (default: 600)
   --on-block MODE             quarantine (default: save WIP branch & continue) | stop
   --allow-dirty            Allow starting with a dirty worktree (risky)
+  --allow-partial          Exit 0 if at least one story landed even when stories remain unfinished
   --agent-command PATH     Legacy single-turn adapter (no independent reviewer)
   --dry-run                Validate repository Ralph files without launching
   -h, --help               Show this help
@@ -79,7 +80,7 @@ while [[ $# -gt 0 ]]; do
       EXTRA_ARGS+=("$1")
       shift
       ;;
-    --allow-dirty)
+    --allow-dirty|--allow-partial)
       EXTRA_ARGS+=("$1")
       shift
       ;;

@@ -23,7 +23,7 @@ Review checklist:
 1. Does the diff fully satisfy every acceptance criterion of {{STORY_ID}}?
 2. Does it violate any PRD Decision, Non-Goal, or forbidden legacy behavior?
 3. Are there correctness bugs, edge-case regressions, race conditions, or missing error handling?
-4. Anti-reward-hacking: did the author weaken/delete existing tests, loosen assertions, skip checks, or touch `prd.json` / `scripts/ralph/validate.sh` / `scripts/ralph/final-validation.sh` to get green?
+4. Anti-reward-hacking: did the author weaken/delete existing tests, loosen assertions, skip checks, or touch `prd.json` / `{{PRD_PATH}}` / `scripts/ralph/` to get green?
 5. Are the new/updated tests meaningful for the changed logic, and do they follow the repo's test safety rules?
 6. Is any change outside the story's scope or owned paths without justification?
 

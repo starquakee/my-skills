@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,9 +28,14 @@ from pathlib import Path
 
 STATE_FILES = {"prd.json", "progress.txt"}
 PROTECTED_GATES = [
+    "prd.json",
+    "progress.txt",
+    "scripts/ralph/AGENTS.md",
+    "scripts/ralph/ralph.sh",
+    "scripts/ralph/orchestrate.py",
+    "scripts/ralph/llm.sh",
     "scripts/ralph/validate.sh",
     "scripts/ralph/final-validation.sh",
-    "prd.json",
 ]
 
 def log(msg=""):
@@ -53,16 +59,17 @@ class Orchestrator:
     def __init__(self, args):
         self.script_dir = Path(__file__).resolve().parent
         self.repo = Path(args.repo_root).resolve() if args.repo_root else self.script_dir.parent.parent
+        self.ralph_dir = self.repo / "scripts/ralph"
         self.prd_path = self.repo / "prd.json"
         self.progress_path = self.repo / "progress.txt"
-        self.validate_sh = self.repo / "scripts/ralph/validate.sh"
-        self.final_validation_sh = self.repo / "scripts/ralph/final-validation.sh"
-        self.prompts_dir = self.repo / "scripts/ralph/prompts"
-        self.lock_path = self.repo / "scripts/ralph/.runner.lock"
+        self.validate_sh = self.ralph_dir / "validate.sh"
+        self.final_validation_sh = self.ralph_dir / "final-validation.sh"
+        self.prompts_dir = self.ralph_dir / "prompts"
+        self.lock_path = self.ralph_dir / ".runner.lock"
         self.llm_command = (
             Path(args.llm_command).resolve()
             if args.llm_command
-            else self.repo / "scripts/ralph/llm.sh"
+            else self.ralph_dir / "llm.sh"
         )
         self.max_stories = args.stories
         self.max_review_rounds = args.max_review_rounds
@@ -70,6 +77,7 @@ class Orchestrator:
         self.turn_timeout = args.turn_timeout
         self.validation_timeout = args.validation_timeout
         self.allow_dirty = args.allow_dirty
+        self.allow_partial = args.allow_partial
         self.on_block = args.on_block
         self.prd = None
 
@@ -155,8 +163,8 @@ class Orchestrator:
             pass
 
     def call_llm(self, role, prompt_text, story_id, round_no, base_sha):
-        self.prompts_dir.mkdir(parents=True, exist_ok=True)
-        prompt_file = self.script_dir / ".last-{}-prompt.md".format(role)
+        self.ralph_dir.mkdir(parents=True, exist_ok=True)
+        prompt_file = self.ralph_dir / ".last-{}-prompt.md".format(role)
         prompt_file.write_text(prompt_text, encoding="utf-8")
 
         env = os.environ.copy()
@@ -297,14 +305,73 @@ class Orchestrator:
         text = re.sub(r"\{\{[A-Z_]+\}\}", "(not specified)", text)
         return text
 
-    def restore_protected_gates(self, base_sha):
+    def protected_relpaths(self):
+        rels = set(PROTECTED_GATES)
+        prd_md = self.find_prd_markdown()
+        if prd_md and not Path(prd_md).is_absolute() and ".." not in Path(prd_md).parts:
+            rels.add(Path(prd_md).as_posix())
+        if self.prompts_dir.is_dir():
+            for p in self.prompts_dir.glob("*.md"):
+                rels.add(p.relative_to(self.repo).as_posix())
+        if self.ralph_dir.is_dir():
+            for p in self.ralph_dir.glob("*-agent.md"):
+                rels.add(p.relative_to(self.repo).as_posix())
+        return sorted(rels)
+
+    def _path_state(self, rel):
+        p = self.repo / rel
+        if p.is_symlink():
+            return ("symlink", os.readlink(str(p)), None)
+        if p.is_file():
+            return ("file", p.read_bytes(), stat.S_IMODE(p.stat().st_mode))
+        return ("missing", None, None)
+
+    def _write_path_state(self, rel, state):
+        kind, data, mode = state
+        target = self.repo / rel
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(str(target))
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+        if kind == "missing":
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "symlink":
+            os.symlink(data, str(target))
+        else:
+            target.write_bytes(data)
+            if mode is not None:
+                os.chmod(str(target), mode)
+
+    def snapshot_protected(self, base_sha):
+        snap = {}
+        for rel in self.protected_relpaths():
+            code, _ = self.run(["git", "cat-file", "-e", "{}:{}".format(base_sha, rel)])
+            _, staged = self.run(["git", "ls-files", "-s", "--", rel])
+            snap[rel] = (code == 0, staged.strip(), self._path_state(rel))
+        return snap
+
+    def restore_protected_gates(self, base_sha, snap):
         tampered = []
-        for rel in PROTECTED_GATES:
-            code, _ = self.run(["git", "diff", "--quiet", base_sha, "--", rel])
-            wt_code, _ = self.run(["git", "diff", "--quiet", "--", rel])
-            if code != 0 or wt_code != 0:
-                tampered.append(rel)
+        for rel, (in_base, staged_before, wt_before) in snap.items():
+            _, staged_now = self.run(["git", "ls-files", "-s", "--", rel])
+            wt_now = self._path_state(rel)
+            head_changed = False
+            if in_base:
+                base_blob = self.git("rev-parse", "{}:{}".format(base_sha, rel), check=False)
+                head_blob = self.git("rev-parse", "HEAD:{}".format(rel), check=False)
+                head_changed = head_blob != base_blob
+            if staged_now.strip() == staged_before and wt_now == wt_before and not head_changed:
+                continue
+            tampered.append(rel)
+            if in_base:
                 self.git("checkout", base_sha, "--", rel)
+                if wt_before[0] == "missing":
+                    self._write_path_state(rel, wt_before)
+            else:
+                if staged_now.strip():
+                    self.git("rm", "--cached", "-q", "-f", "--", rel)
+                self._write_path_state(rel, wt_before)
         if tampered:
             log("WARNING: worker modified protected gate files {}; restored from baseline.".format(tampered))
         return tampered
@@ -392,7 +459,7 @@ class Orchestrator:
     def parse_verdict(output):
         last = None
         for m in re.finditer(
-            r"^\s*(?:[-*]\s*)?(?:\*\*)?Verdict(?:\s*\*\*)?\s*:\s*(.*?)\s*$",
+            r"^\s*(?:[-*•]\s*)?(?:\*\*)?Verdict(?:\s*\*\*)?\s*:\s*(.*?)\s*$",
             output or "",
             flags=re.IGNORECASE | re.MULTILINE,
         ):
@@ -406,6 +473,19 @@ class Orchestrator:
             return "APPROVED", ""
         findings = (output[end_pos:].strip() or "Reviewer requested changes without details; inspect the diff against acceptance criteria.")
         return "CHANGES_REQUESTED", tail(findings, 80)
+
+    @staticmethod
+    def parse_status(output):
+        last = None
+        for m in re.finditer(
+            r"^\s*(?:[-*•]\s*)?(?:\*\*)?Status(?:\s*\*\*)?\s*:\s*(.*?)\s*$",
+            output or "",
+            flags=re.IGNORECASE | re.MULTILINE,
+        ):
+            token = re.sub(r"^[\s*`]+|[\s*`]+$", "", m.group(1)).upper()
+            if token in ("DONE", "BLOCKED"):
+                last = token
+        return last
 
     @staticmethod
     def extract_learnings(output):
@@ -427,7 +507,7 @@ class Orchestrator:
 
     def ensure_branch(self):
         branch = self.prd.get("branchName") or "ralph/autonomous"
-        last_branch_file = self.script_dir / ".last-branch"
+        last_branch_file = self.ralph_dir / ".last-branch"
         if last_branch_file.exists():
             last = last_branch_file.read_text(encoding="utf-8").strip()
             if last and last != branch:
@@ -468,7 +548,18 @@ class Orchestrator:
             "VALIDATION_RESULT": val_text or "(not run yet)",
         }
 
-    def squash_and_land(self, story, base_sha, review_round, outputs, coder_output):
+    @staticmethod
+    def merge_learnings(*chunks):
+        seen = set()
+        merged = []
+        for items in chunks:
+            for item in items:
+                if item not in seen:
+                    seen.add(item)
+                    merged.append(item)
+        return merged[:8]
+
+    def squash_and_land(self, story, base_sha, review_round, outputs, learnings):
         self.git("reset", "--soft", base_sha)
         self.git("reset")
         self.git("add", "-A")
@@ -481,7 +572,6 @@ class Orchestrator:
         if self.is_tracked("prd.json"):
             self.git("add", "--", "prd.json")
 
-        learnings = self.extract_learnings(coder_output)
         commit_msg = self.commit_message(story)
         entry = [
             "## {} - {}".format(now_str(), story["id"]),
@@ -555,6 +645,7 @@ class Orchestrator:
 
     def run_story(self, branch, story):
         base_sha = self.git("rev-parse", "HEAD")
+        gate_snap = self.snapshot_protected(base_sha)
         sid = story["id"]
         log("\n===============================================================")
         log("  Story {}: {} (base {})".format(sid, story.get("title", ""), base_sha[:8]))
@@ -568,7 +659,12 @@ class Orchestrator:
             self.quarantine_story(branch, story, base_sha, "Coder infrastructure failure: " + str(exc))
             raise SystemExit("Error: {}. Aborting run (check CLI auth/quota).".format(exc))
 
-        tampered = self.restore_protected_gates(base_sha)
+        tampered = self.restore_protected_gates(base_sha, gate_snap)
+        learnings = self.extract_learnings(coder_out)
+        if self.parse_status(coder_out) == "BLOCKED":
+            self.quarantine_story(branch, story, base_sha, "Coder reported Status: BLOCKED:\n" + tail(coder_out, 50))
+            return False
+
         last_findings = ""
         if tampered:
             last_findings = "Protected gate files were modified and restored: {}. Do NOT touch them.".format(", ".join(tampered))
@@ -596,7 +692,7 @@ class Orchestrator:
 
             reviewer_mutated = self.enforce_reviewer_readonly(base_sha, snapshot)
             verdict, findings = self.parse_verdict(review_out)
-            tampered = self.restore_protected_gates(base_sha)
+            tampered = self.restore_protected_gates(base_sha, gate_snap)
             if reviewer_mutated:
                 verdict = "CHANGES_REQUESTED"
                 findings = (findings + "\n" if findings else "") + (
@@ -608,7 +704,7 @@ class Orchestrator:
                 findings = (findings + "\n" if findings else "") + "Protected gate files modified again: {}".format(tampered)
 
             if val_ok and verdict == "APPROVED":
-                sha = self.squash_and_land(story, base_sha, review_round, outputs, coder_out)
+                sha = self.squash_and_land(story, base_sha, review_round, outputs, learnings)
                 if sha is not None:
                     return True
                 last_findings = "Reviewer approved, but there was no code diff to land."
@@ -630,17 +726,22 @@ class Orchestrator:
                 "fixer", self.story_mapping(story, base_sha, fix_rounds, last_findings, val_text)
             )
             try:
-                self.call_llm("fixer", fixer_prompt, sid, fix_rounds, base_sha)
+                fixer_out = self.call_llm("fixer", fixer_prompt, sid, fix_rounds, base_sha)
             except TurnError as exc:
                 last_findings += "\nFixer infrastructure failure: " + str(exc)
                 self.quarantine_story(branch, story, base_sha, last_findings)
                 raise SystemExit("Error: {}. Aborting run.".format(exc))
-            tampered = self.restore_protected_gates(base_sha)
+            learnings = self.merge_learnings(learnings, self.extract_learnings(fixer_out))
+            if self.parse_status(fixer_out) == "BLOCKED":
+                last_findings += "\nFixer reported Status: BLOCKED:\n" + tail(fixer_out, 40)
+                break
+            tampered = self.restore_protected_gates(base_sha, gate_snap)
 
         self.quarantine_story(branch, story, base_sha, last_findings)
         return False
 
     def run_final_validation(self):
+        branch = self.prd.get("branchName") or self.git("rev-parse", "--abbrev-ref", "HEAD")
         for attempt in range(self.max_review_rounds + 1):
             log("\nRunning final aggregate validation: scripts/ralph/final-validation.sh")
             code, out = self.run([str(self.final_validation_sh)], timeout=self.validation_timeout)
@@ -651,7 +752,6 @@ class Orchestrator:
                 return True
             if attempt >= self.max_review_rounds:
                 break
-            base_sha = self.git("rev-parse", "HEAD")
             pseudo = {
                 "id": "FINAL-VALIDATION",
                 "title": "Repair aggregate final validation failure",
@@ -663,16 +763,33 @@ class Orchestrator:
             self.append_progress("## {} - Final validation failed\n- {}".format(now_str(), findings))
             self.commit_state_files("chore(ralph): record final validation failure")
             base_sha = self.git("rev-parse", "HEAD")
+            gate_snap = self.snapshot_protected(base_sha)
             prompt = self.render_prompt(
                 "fixer", self.story_mapping(pseudo, base_sha, attempt + 1, findings, tail(out, 60))
             )
             try:
-                self.call_llm("fixer", prompt, "FINAL-VALIDATION", attempt + 1, base_sha)
+                fixer_out = self.call_llm("fixer", prompt, "FINAL-VALIDATION", attempt + 1, base_sha)
             except TurnError as exc:
                 raise SystemExit("Error during final-validation repair: {}".format(exc))
-            self.restore_protected_gates(base_sha)
+            tampered = self.restore_protected_gates(base_sha, gate_snap)
+            fixer_blocked = self.parse_status(fixer_out) == "BLOCKED"
             code, out = self.run([str(self.final_validation_sh)], timeout=self.validation_timeout)
-            if code == 0:
+            val_text = "`scripts/ralph/final-validation.sh` -> {}".format("PASS" if code == 0 else "FAIL (exit {})".format(code))
+            if code != 0:
+                val_text += "\n" + tail(out, 60)
+            review_prompt = self.render_prompt(
+                "reviewer", self.story_mapping(pseudo, base_sha, attempt + 1, findings, val_text)
+            )
+            snapshot = self._fingerprint(base_sha)
+            try:
+                review_out = self.call_llm("reviewer", review_prompt, "FINAL-VALIDATION", attempt + 1, base_sha)
+            except TurnError as exc:
+                self.enforce_reviewer_readonly(base_sha, snapshot)
+                raise SystemExit("Error during final-validation review: {}".format(exc))
+            reviewer_mutated = self.enforce_reviewer_readonly(base_sha, snapshot)
+            verdict, review_findings = self.parse_verdict(review_out)
+            tampered = sorted(set(self.restore_protected_gates(base_sha, gate_snap) + tampered))
+            if code == 0 and verdict == "APPROVED" and not reviewer_mutated and not tampered and not fixer_blocked:
                 self.git("add", "-A")
                 dirty, _ = self.run(["git", "diff", "--cached", "--quiet"])
                 if dirty != 0:
@@ -681,13 +798,23 @@ class Orchestrator:
                 self.commit_state_files("chore(ralph): final validation passed")
                 log("\nRalph completed all tasks after final-validation repair!")
                 return True
+            reasons = []
+            if fixer_blocked:
+                reasons.append("Fixer reported Status: BLOCKED:\n" + tail(fixer_out, 40))
+            if tampered:
+                reasons.append("Protected gate files modified and restored: {}".format(tampered))
+            if reviewer_mutated:
+                reasons.append("Reviewer mutated files; pre-review snapshot restored.")
+            if code != 0:
+                reasons.append("Final-validation repair attempt failed (exit {}):\n{}".format(code, tail(out, 60)))
+            if verdict != "APPROVED":
+                reasons.append("Reviewer verdict: {}\n{}".format(verdict, review_findings))
             self.quarantine_story(
-                self.prd.get("branchName") or self.git("rev-parse", "--abbrev-ref", "HEAD"),
+                branch,
                 {"id": "FINAL-R{}".format(attempt + 1), "passes": True},
                 base_sha,
-                "Final-validation repair attempt failed (exit {}):\n{}".format(code, tail(out, 60)),
+                "\n\n".join(reasons),
             )
-            base_sha = self.git("rev-parse", "HEAD")
         self.append_progress("## {} - Final validation still failing\n- Exhausted repair rounds; see output above.".format(now_str()))
         self.commit_state_files("chore(ralph): final validation unresolved")
         log("Error: final aggregate validation did not pass.", file=sys.stderr)
@@ -705,9 +832,12 @@ class Orchestrator:
             raise SystemExit("Error: scripts/ralph/final-validation.sh missing or not executable.")
         if "final validation has not been configured" in self.final_validation_sh.read_text(encoding="utf-8"):
             raise SystemExit("Error: scripts/ralph/final-validation.sh still has the unconfigured placeholder.")
-        if self.validate_sh.exists() and "per-story validation has not been configured" in self.validate_sh.read_text(encoding="utf-8"):
-            raise SystemExit("Error: scripts/ralph/validate.sh still has the unconfigured placeholder.")
-        if not self.validate_sh.exists():
+        if self.validate_sh.exists():
+            if not os.access(str(self.validate_sh), os.X_OK):
+                raise SystemExit("Error: scripts/ralph/validate.sh is not executable.")
+            if "per-story validation has not been configured" in self.validate_sh.read_text(encoding="utf-8"):
+                raise SystemExit("Error: scripts/ralph/validate.sh still has the unconfigured placeholder.")
+        else:
             stories = self.prd["userStories"]
             missing = [s.get("id") for s in stories if not s.get("validationCommands")]
             if missing:
@@ -717,6 +847,9 @@ class Orchestrator:
                 )
         if not self.allow_dirty and self.worktree_dirty():
             raise SystemExit("Error: working tree is dirty. Commit/stash changes or pass --allow-dirty explicitly.")
+        untracked_state = [p for p in sorted(STATE_FILES) if (self.repo / p).exists() and not self.is_tracked(p)]
+        if untracked_state:
+            log("Note: {} not yet committed; they will be committed when the first story lands.".format(", ".join(untracked_state)))
 
     def execute(self):
         self.load_prd()
@@ -762,7 +895,9 @@ class Orchestrator:
                 return 0 if self.run_final_validation() else 1
 
             log("\nBatch finished: landed {} stor{}; {} remaining.".format(landed, "y" if landed == 1 else "ies", len(remaining)))
-            return 0 if landed > 0 else 1
+            if self.allow_partial and landed > 0:
+                return 0
+            return 1
         finally:
             self.release_lock()
 
@@ -777,6 +912,7 @@ def parse_args(argv):
     p.add_argument("--turn-timeout", type=int, default=1800, help="Per-LLM-turn timeout in seconds")
     p.add_argument("--validation-timeout", type=int, default=600, help="Per-validation-command timeout in seconds")
     p.add_argument("--allow-dirty", action="store_true", help="Allow starting with a dirty worktree (risky)")
+    p.add_argument("--allow-partial", action="store_true", help="Exit 0 after landing at least one story even if other stories remain unfinished")
     p.add_argument("--on-block", choices=["quarantine", "stop"], default="quarantine")
     return p.parse_args(argv)
 
