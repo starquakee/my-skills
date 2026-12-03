@@ -45,9 +45,9 @@ Unlike `orchestrate.py`, an in-session Orchestrator is an LLM with a finite cont
 
 1. Verify `git status --short` is clean and record `BASE_SHA="$(git rev-parse HEAD)"`.
 2. Spawn a fresh **coder** subagent with rendered `coder.md`.
-3. Run the deterministic validation commands yourself. Restore `scripts/ralph/validate.sh`, `final-validation.sh`, or `prd.json` from `BASE_SHA` if the worker touched them.
+3. Run the deterministic validation commands yourself. Restore `prd.json`, `progress.txt`, the markdown PRD, or any `scripts/ralph/` contract file from `BASE_SHA` if the worker touched them (including newly staged files that were untracked at `BASE_SHA`).
 4. Spawn a fresh read-only **reviewer** subagent with rendered `reviewer.md`. Red validation blocks landing even if the reviewer says `APPROVED`.
-5. On blocking findings, spawn a **fixer** subagent with rendered `fixer.md` (or resume the coder if supported) and re-run validation + review. Default cap: **3 fixer rounds**. On cap exhaustion, keep `passes: false`, move WIP to `ralph-wip/<story-id>`, reset the integration tree to `BASE_SHA`, and log the blocker in `progress.txt`.
+5. On blocking findings, spawn a **fixer** subagent with rendered `fixer.md` (or resume the coder if supported) and re-run validation + review. An explicit `Status: BLOCKED` handoff from coder/fixer stops the story early. Default cap: **3 fixer rounds**. On cap exhaustion, keep `passes: false`, move WIP to `ralph-wip/<story-id>`, reset the integration tree to `BASE_SHA`, and log the blocker in `progress.txt`.
 
 ## 3. Clean Commit & State Transition (Orchestrator Only)
 
