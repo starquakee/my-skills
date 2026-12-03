@@ -88,6 +88,8 @@ If no PRD exists, invoke the `prd` skill after Phase 0. The PRD should live at:
 tasks/prd-[feature-name].md
 ```
 
+The `prd` skill's default template omits `References`, `Decisions`, `Validation`, and `Risks` and may use stale browser-skill names; explicitly require the sections below and repo-appropriate validation wording when invoking it.
+
 Require these sections for autonomous work:
 
 - `Introduction`
@@ -114,7 +116,7 @@ For PRD quality rules, read `references/prd-authoring.md`.
 
 ## Phase 2: Convert PRD To prd.json
 
-Invoke the `ralph` skill to convert the markdown PRD into root `prd.json`.
+Invoke the `ralph` skill to convert the markdown PRD into root `prd.json`. The converter emits core fields (including `dependsOn`) but does not emit `ownedPaths`, `validationCommands`, or `commitFormat`/`scope`; copy those from each story's PRD `Owned Paths` and validation contract after conversion.
 
 Every story must be:
 
@@ -153,10 +155,11 @@ archive/
 
 - Copy `references/prompts/{coder,reviewer,fixer}.md` to `scripts/ralph/prompts/`. These are the **single source of truth** for role prompts in both modes (`{{VAR}}` placeholders are filled by `orchestrate.py` or by the in-session orchestrator).
 - Copy `references/agents-template.md` to `scripts/ralph/AGENTS.md` (the worker contract + repo safety rules).
-- Copy `references/runner-template.sh` to `scripts/ralph/ralph.sh`, `references/orchestrate-template.py` to `scripts/ralph/orchestrate.py`, and `references/llm-adapter-template.sh` to `scripts/ralph/llm.sh`. Uncomment exactly one CLI backend in `llm.sh`.
+- Copy `references/runner-template.sh` to `scripts/ralph/ralph.sh`, `references/orchestrate-template.py` to `scripts/ralph/orchestrate.py`, and `references/llm-adapter-template.sh` to `scripts/ralph/llm.sh`. Uncomment exactly one CLI backend in `llm.sh`, and give `reviewer` a read-only backend (for Kimi `-p`, use `--agent explore` or copy `references/reviewer-agent.md` to `scripts/ralph/reviewer-agent.md` and pass `--agent-file`; `kimi -p` rejects `--plan`).
 - Copy `references/validate-template.sh` to `scripts/ralph/validate.sh` and configure the repo's fast per-story gate (typecheck/lint + focused tests).
 - Copy `references/final-validation-template.sh` to `scripts/ralph/final-validation.sh` and replace its placeholder with the PRD's aggregate validation.
-- See `references/file-contracts.md` for state files, `validationCommands`, commit format, and quarantine branches; `references/subagent-prompts.md` for in-session orchestration and parallel worktrees.
+- **Frozen during execution:** `prd.json`, `progress.txt`, the source PRD markdown, and all `scripts/ralph/` contract files (prompts, agent profiles, runner, orchestrator, `llm.sh`, `validate.sh`, `final-validation.sh`) are restored to the story baseline if a worker modifies them — including files untracked at baseline. Put shared fast checks in `validate.sh` up front, and add story-specific shell checks via `validationCommands` on each story.
+- See `references/file-contracts.md` for state files, `validationCommands`, commit format, exit codes, and quarantine branches; `references/subagent-prompts.md` for in-session orchestration and parallel worktrees.
 
 Bootstrap a new repository with this shape:
 
@@ -168,6 +171,7 @@ cp "$SKILL_DIR/references/agents-template.md" scripts/ralph/AGENTS.md
 cp "$SKILL_DIR/references/runner-template.sh" scripts/ralph/ralph.sh
 cp "$SKILL_DIR/references/orchestrate-template.py" scripts/ralph/orchestrate.py
 cp "$SKILL_DIR/references/llm-adapter-template.sh" scripts/ralph/llm.sh
+cp "$SKILL_DIR/references/reviewer-agent.md" scripts/ralph/reviewer-agent.md  # optional: Kimi read-only reviewer (--agent-file)
 cp "$SKILL_DIR/references/validate-template.sh" scripts/ralph/validate.sh
 cp "$SKILL_DIR/references/final-validation-template.sh" scripts/ralph/final-validation.sh
 chmod +x scripts/ralph/{ralph.sh,orchestrate.py,llm.sh,validate.sh,final-validation.sh}
@@ -202,20 +206,22 @@ Once `llm.sh` and `validate.sh` are configured and dry-run passes, launch in `tm
 ```bash
 scripts/ralph/ralph.sh 20
 # Options: --max-review-rounds 3 --max-consecutive-blocks 2 \
-#          --turn-timeout 1800 --validation-timeout 600 --on-block quarantine|stop
+#          --turn-timeout 1800 --validation-timeout 600 --on-block quarantine|stop \
+#          --allow-partial
 ```
 
 For every story, `orchestrate.py` mechanically executes:
 
-1. **Select & baseline:** Pick the highest-priority ready story (`dependsOn`, else lower `priority`), verify a clean tree, record `BASE_SHA`, and hold `scripts/ralph/.runner.lock` against concurrent runs.
-2. **Coder (fresh process):** Render `prompts/coder.md` → call `llm.sh coder <file>` with a per-turn timeout. Any tampering with `validate.sh`, `final-validation.sh`, or `prd.json` is reverted from `BASE_SHA` and recorded as a blocking finding.
+1. **Select & baseline:** Pick the highest-priority ready story (`dependsOn`, else lower `priority`), verify a clean tree (uncommitted `prd.json`/`progress.txt` are allowed for first-run bootstrap and committed when the first story lands), record `BASE_SHA`, snapshot all protected contract files, and hold `scripts/ralph/.runner.lock` against concurrent runs.
+2. **Coder (fresh process):** Render `prompts/coder.md` → call `llm.sh coder <file>` with a per-turn timeout. Any tampering with `prd.json`, `progress.txt`, the PRD markdown, or `scripts/ralph/` contract files (working tree, index, or commits) is reverted to the story baseline — including files untracked at baseline — and recorded as a blocking finding. An explicit `Status: BLOCKED` handoff quarantines the story immediately.
 3. **Deterministic gate + Reviewer (fresh process):** Run `validate.sh` + any story `validationCommands` (bounded by `--validation-timeout`, default 600s), then snapshot the tree and call `llm.sh reviewer <file>`. If the reviewer mutates any file despite its read-only contract, the orchestrator restores the pre-review snapshot and treats the round as rejected. **Red validation blocks landing even if the reviewer says `APPROVED`.** Ambiguous or template-echoed verdicts (`APPROVED | CHANGES_REQUESTED`) fail closed.
-4. **Bounded R1..Rn fixes:** On validation failure or `CHANGES_REQUESTED`, call `llm.sh fixer <file>` and re-run gate + review (default cap: 3 fixer rounds).
+4. **Bounded R1..Rn fixes:** On validation failure or `CHANGES_REQUESTED`, call `llm.sh fixer <file>` and re-run gate + review (default cap: 3 fixer rounds). Fixer learnings are merged into `progress.txt`; `Status: BLOCKED` stops the story early.
 5. **Land or Quarantine:**
    - **Approved + green:** `reset --soft BASE_SHA` → stage → flip `passes: true` → append `progress.txt` (including extracted learnings) → **one clean commit** with no AI trailers.
    - **Still blocked:** keep `passes: false`, preserve WIP on `ralph-wip/<slug>-<time>-<hex>` (no empty branch is created when there are zero changes), hard-reset the integration branch to `BASE_SHA`, and log the blocker in `progress.txt`. Each story is attempted at most once per run; a new run retries remaining stories.
    - **Dependency rule:** continuing to later stories after a quarantine requires those stories to declare explicit `dependsOn` (e.g. `[]` for independent root stories). Without `dependsOn`, the default priority rule treats all later stories as dependent and stops the run. Stops after `--max-consecutive-blocks` (default 2) consecutive quarantines, or immediately on CLI/auth errors.
-6. **Finish:** When all stories pass, run `scripts/ralph/final-validation.sh` (with bounded fixer repair turns on failure).
+   - **Exit status:** exits `0` only when every story passes and `final-validation.sh` exits `0`. If stories remain unfinished, exits `1` unless `--allow-partial` is passed and at least one story landed.
+6. **Finish:** When all stories pass, run `scripts/ralph/final-validation.sh` (with bounded fixer + independent reviewer repair turns on failure).
 
 ## Phase 5B: Supervised Batches (Native Subagent Mode)
 
@@ -223,7 +229,7 @@ Run in small supervised batches (for example 3 stories, then 10). For each story
 
 1. **Select & baseline:** Pick the next ready story, verify a clean tree, and record `BASE_SHA="$(git rev-parse HEAD)"`.
 2. **Code:** Spawn a fresh coder subagent with the rendered `coder.md` prompt, exact `story.id`, `BASE_SHA`, and working directory. The worker implements only that story and runs focused checks without pushing.
-3. **Review (bounded R1..Rn):** Run the story's deterministic validation yourself, then spawn a fresh read-only **reviewer subagent** with `reviewer.md`. On blocking findings, spawn a fixer subagent with `fixer.md` (default cap: 3 fixer rounds). If still blocked, keep `passes: false`, restore/quarantine the changes, record the blocker in `progress.txt`, and stop or continue per user preference.
+3. **Review (bounded R1..Rn):** Restore `prd.json`, `progress.txt`, the PRD markdown, or any `scripts/ralph/` contract file from `BASE_SHA` if the worker touched them, then run the story's deterministic validation yourself and spawn a fresh read-only **reviewer subagent** with `reviewer.md`. On blocking findings (or an explicit `Status: BLOCKED` handoff), spawn a fixer subagent with `fixer.md` (default cap: 3 fixer rounds). If still blocked, keep `passes: false`, restore/quarantine the changes, record the blocker in `progress.txt`, and stop or continue per user preference.
 4. **Gate & Commit:** Only after validation passes and the reviewer approves: fold onto `BASE_SHA`, stage the approved story diff, flip `passes: true`, append `progress.txt`, and create **one clean commit**. Push only after squash, if auto-push is enabled.
 
 **Orchestrator context hygiene:** Query only the next pending story with `jq`, read only `Codebase Patterns` + the tail of `progress.txt`, and inspect only tails of failing logs. Finish the current story cleanly before resuming in a fresh session when context grows.
@@ -290,7 +296,8 @@ In legacy `--agent-command` mode, `<promise>COMPLETE</promise>` on its own line 
 - Keep permission/sandbox choices in the host session (native mode) or in the reviewed adapter (headless mode); never bypass approvals outside an externally sandboxed environment.
 - Do not let `prd.json` replace the markdown PRD; `prd.json` is only the executable checklist.
 - Do not mark `passes: true` without validation and review evidence.
-- Never weaken/delete existing tests, loosen assertions, or edit `scripts/ralph/final-validation.sh` / acceptance criteria mid-run to get green; if the spec itself is wrong, stop and ask the user.
+- Never weaken/delete existing tests, loosen assertions, or edit acceptance criteria (in `prd.json` or the markdown PRD) or any `scripts/ralph/` contract file mid-run to get green; if the spec itself is wrong, stop and ask the user.
+- Respect repo-level `AGENTS.md` approval gates (such as pre-commit confirmation or read-only production rules) before enabling autonomous commits; record any required override explicitly in Phase 0 decisions.
 - Do not make a story depend on a later story.
 - Do not hide failures in `notes`; leave the story failing and record the blocker in `progress.txt`.
 - Do not let parallel workers edit shared state files (`prd.json`, `progress.txt`); only the Orchestrator mutates them.
