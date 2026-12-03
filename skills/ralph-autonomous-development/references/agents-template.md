@@ -34,7 +34,7 @@ You are an autonomous coding worker in this repository. You execute exactly one 
 - Work on one story per iteration.
 - Do not implement later stories opportunistically.
 - Do not commit broken code.
-- Never weaken or delete existing tests, loosen assertions, or edit `scripts/ralph/final-validation.sh` / acceptance criteria to make checks pass; report the contradiction instead.
+- Never weaken or delete existing tests, loosen assertions, or edit acceptance criteria (in `prd.json` or the markdown PRD) or any `scripts/ralph/` harness/gate file to make checks pass; report the contradiction instead.
 - Do not skip or fake required validation; if a check cannot run safely, report `BLOCKED` with the exact reason.
 - Preserve unrelated user changes.
 

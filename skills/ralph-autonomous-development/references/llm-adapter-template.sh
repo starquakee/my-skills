@@ -14,6 +14,8 @@
 #   - Print the agent's final reply to stdout (orchestrator parses Verdict / Status from it).
 #   - Exit nonzero on CLI/auth/quota failure so the orchestrator stops instead of hallucinating progress.
 #   - Keep sandbox/approval flags bounded; never use bypass-approvals flags outside a disposable container/VM.
+#   - Give the reviewer a read-only toolset/sandbox whenever the CLI supports it. Git snapshots can
+#     restore repo files, but cannot undo pushes, network writes, or edits outside the repository.
 #
 # Configure exactly ONE backend below, then `chmod +x scripts/ralph/llm.sh`.
 
@@ -26,20 +28,35 @@ echo "Error: scripts/ralph/llm.sh has not been configured yet." >&2
 echo "Edit scripts/ralph/llm.sh and uncomment one CLI backend below." >&2
 exit 2
 
-# --- Option A: Kimi Code CLI (-p applies auto permission policy; static deny rules still apply) ---
-# exec kimi -p "$(cat "$PROMPT_FILE")"
+# --- Option A: Kimi Code CLI ---
+# NOTE: `kimi -p` runs with `auto` permissions and REJECTS `--plan` / `--auto` / `--yolo`.
+# For a read-only reviewer, either use the built-in read-only `explore` agent:
+#   if [[ "$ROLE" == "reviewer" ]]; then
+#     exec kimi -p --agent explore "$(cat "$PROMPT_FILE")"
+#   fi
+#   exec kimi -p "$(cat "$PROMPT_FILE")"
+# Or copy references/reviewer-agent.md to scripts/ralph/reviewer-agent.md for an explicit
+# read-only tool allowlist (Read/Grep/Glob/Bash, no Write/Edit):
+#   if [[ "$ROLE" == "reviewer" ]]; then
+#     exec kimi -p --agent-file scripts/ralph/reviewer-agent.md "$(cat "$PROMPT_FILE")"
+#   fi
+#   exec kimi -p "$(cat "$PROMPT_FILE")"
 
 # --- Option B: Claude Code CLI ---
+# Give the reviewer read-only tools (keeps Bash for `git diff` / `git status`):
+# if [[ "$ROLE" == "reviewer" ]]; then
+#   exec claude --permission-mode plan --disallowedTools "Edit,Write,NotebookEdit" --print < "$PROMPT_FILE"
+# fi
 # exec claude --permission-mode acceptEdits --print < "$PROMPT_FILE"
 
 # --- Option C: Codex CLI (top-level flags must precede `exec`) ---
-# exec codex --sandbox workspace-write --ask-for-approval never exec - < "$PROMPT_FILE"
-
-# --- Option D: Route roles to different models/tools (e.g. stronger or read-only reviewer) ---
-# Tip: give reviewer a read-only backend where your CLI supports one. Even if it
-# edits files, orchestrate.py snapshots the tree and restores any reviewer mutations.
 # if [[ "$ROLE" == "reviewer" ]]; then
 #   exec codex --sandbox read-only --ask-for-approval never exec - < "$PROMPT_FILE"
-# else
-#   exec kimi -p "$(cat "$PROMPT_FILE")"
 # fi
+# exec codex --sandbox workspace-write --ask-for-approval never exec - < "$PROMPT_FILE"
+
+# --- Option D: Route roles across CLIs (e.g. Kimi coder + Codex read-only reviewer) ---
+# if [[ "$ROLE" == "reviewer" ]]; then
+#   exec codex --sandbox read-only --ask-for-approval never exec - < "$PROMPT_FILE"
+# fi
+# exec kimi -p "$(cat "$PROMPT_FILE")"
