@@ -29,16 +29,18 @@ echo "Edit scripts/ralph/llm.sh and uncomment one CLI backend below." >&2
 exit 2
 
 # --- Option A: Kimi Code CLI ---
-# NOTE: `kimi -p` runs with `auto` permissions and REJECTS `--plan` / `--auto` / `--yolo`.
+# NOTE: `kimi -p` runs with `auto` permissions, REJECTS `--plan` / `--auto` / `--yolo`,
+# and parses `--agent` / `--agent-file` BEFORE `-p` (placing them after `-p` treats the
+# argument as an unknown subcommand).
 # For a read-only reviewer, either use the built-in read-only `explore` agent:
 #   if [[ "$ROLE" == "reviewer" ]]; then
-#     exec kimi -p --agent explore "$(cat "$PROMPT_FILE")"
+#     exec kimi --agent explore -p "$(cat "$PROMPT_FILE")"
 #   fi
 #   exec kimi -p "$(cat "$PROMPT_FILE")"
 # Or copy references/reviewer-agent.md to scripts/ralph/reviewer-agent.md for an explicit
 # read-only tool allowlist (Read/Grep/Glob/Bash, no Write/Edit):
 #   if [[ "$ROLE" == "reviewer" ]]; then
-#     exec kimi -p --agent-file scripts/ralph/reviewer-agent.md "$(cat "$PROMPT_FILE")"
+#     exec kimi --agent-file scripts/ralph/reviewer-agent.md -p "$(cat "$PROMPT_FILE")"
 #   fi
 #   exec kimi -p "$(cat "$PROMPT_FILE")"
 
